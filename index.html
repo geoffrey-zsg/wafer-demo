@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-cn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wafer · 显微镜 demo</title>
+<style>
+  :root { --highlight: #7be8ff; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: radial-gradient(ellipse at 50% 45%, #0a1220 0%, #050810 55%, #000 100%);
+    color: #b8c5d6;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    cursor: grab;
+    touch-action: none;
+  }
+  #stage.dragging, #stage.dragging * { cursor: grabbing !important; }
+
+  #scene {
+    position: relative;
+    width: min(800px, 92vmin);
+    height: min(800px, 92vmin);
+  }
+  #waferSvg {
+    width: 100%; height: 100%;
+    display: block;
+    filter: drop-shadow(0 0 36px rgba(80, 130, 220, 0.22));
+  }
+
+  /* 流动光（SVG path） */
+  .flow {
+    fill: none;
+    stroke: rgba(180, 240, 255, 0.95);
+    stroke-width: 0.45;
+    stroke-linecap: round;
+    stroke-dasharray: 2 70;
+    animation: flow 2.4s linear infinite;
+    filter: drop-shadow(0 0 0.6px rgba(180,240,255,0.95));
+  }
+  .flow.b { animation-duration: 3.1s; animation-delay: -0.8s; }
+  .flow.c { animation-duration: 4.0s; animation-delay: -1.6s; }
+  .flow.d { animation-duration: 3.6s; animation-delay: -0.4s; }
+  @keyframes flow {
+    from { stroke-dashoffset: 0; }
+    to   { stroke-dashoffset: -72; }
+  }
+
+  /* 暗角 */
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none; z-index: 50;
+    background: radial-gradient(ellipse at center, transparent 38%, rgba(0,0,0,0.6) 100%);
+  }
+  .scope {
+    position: fixed; inset: 0; pointer-events: none; z-index: 49;
+    background: radial-gradient(circle at center,
+      transparent 0%, transparent 36%,
+      rgba(0,0,0,0.55) 60%, rgba(0,0,0,0.85) 100%);
+    opacity: 0;
+    transition: opacity 0.5s ease;
+  }
+  .scanlines {
+    position: fixed; inset: 0; pointer-events: none; z-index: 51;
+    background: repeating-linear-gradient(
+      0deg, transparent 0, transparent 3px,
+      rgba(120,200,255,0.05) 3px, rgba(120,200,255,0.05) 4px);
+    opacity: 0;
+    transition: opacity 0.4s;
+  }
+  .crosshair {
+    position: fixed;
+    left: 50%; top: 50%;
+    width: 0; height: 0;
+    z-index: 52;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.4s;
+  }
+  .crosshair span {
+    position: absolute;
+    background: rgba(120,232,255,0.55);
+    box-shadow: 0 0 4px rgba(120,232,255,0.6);
+  }
+  .crosshair span.h1 { left: -10px; top: 0; width: 8px; height: 1px; }
+  .crosshair span.h2 { left: 2px;   top: 0; width: 8px; height: 1px; }
+  .crosshair span.v1 { left: 0; top: -10px; width: 1px; height: 8px; }
+  .crosshair span.v2 { left: 0; top: 2px;   width: 1px; height: 8px; }
+
+  /* HUD */
+  .hud {
+    position: fixed; bottom: 24px; right: 24px;
+    background: rgba(8, 14, 24, 0.78);
+    border: 1px solid rgba(120, 160, 220, 0.28);
+    border-radius: 10px;
+    padding: 14px 18px 16px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-size: 12px;
+    z-index: 100;
+    min-width: 240px;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.55);
+    cursor: default;
+  }
+  .zoom-display {
+    font-family: 'Consolas','SF Mono',Menlo,monospace;
+    font-size: 28px;
+    color: var(--highlight);
+    text-shadow: 0 0 8px rgba(120,200,255,0.55);
+    letter-spacing: 1px;
+    line-height: 1.1;
+  }
+  .zoom-label {
+    color: rgba(180, 200, 230, 0.55);
+    margin: 4px 0 12px;
+    letter-spacing: 1.6px;
+    font-size: 10px;
+    text-transform: uppercase;
+  }
+  input[type=range] {
+    width: 100%;
+    -webkit-appearance: none; appearance: none;
+    background: rgba(120, 160, 220, 0.16);
+    height: 4px;
+    border-radius: 2px;
+    outline: none;
+    cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 14px; height: 14px;
+    background: var(--highlight);
+    border-radius: 50%;
+    cursor: pointer;
+    box-shadow: 0 0 8px var(--highlight);
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 14px; height: 14px;
+    background: var(--highlight);
+    border-radius: 50%;
+    cursor: pointer;
+    border: none;
+    box-shadow: 0 0 8px var(--highlight);
+  }
+  .reset-btn {
+    margin-top: 10px;
+    width: 100%;
+    background: rgba(120, 160, 220, 0.12);
+    border: 1px solid rgba(120, 160, 220, 0.3);
+    color: rgba(200, 220, 255, 0.85);
+    padding: 6px;
+    border-radius: 4px;
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    cursor: pointer;
+    letter-spacing: 1px;
+  }
+  .reset-btn:hover { background: rgba(120, 160, 220, 0.22); }
+
+  /* 操作提示 */
+  .hint {
+    position: fixed; top: 22px; left: 24px;
+    font-size: 12px; color: rgba(180, 200, 230, 0.55);
+    z-index: 100;
+    letter-spacing: 0.4px;
+    line-height: 1.7;
+    pointer-events: none;
+    max-width: 320px;
+  }
+  .hint .title {
+    font-size: 13px;
+    color: rgba(180, 220, 240, 0.85);
+    margin-bottom: 6px;
+    letter-spacing: 2.4px;
+    font-weight: 600;
+  }
+  .hint kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    background: rgba(120, 160, 220, 0.15);
+    border: 1px solid rgba(120, 160, 220, 0.25);
+    border-radius: 3px;
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    color: rgba(200, 220, 255, 0.85);
+  }
+  .hint .target-tip {
+    margin-top: 8px;
+    color: rgba(120, 232, 255, 0.85);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="scene">
+    <svg id="waferSvg" viewBox="0 0 800 800"
+         xmlns="http://www.w3.org/2000/svg"
+         preserveAspectRatio="xMidYMid meet">
+      <defs>
+        <radialGradient id="waferBase" cx="50%" cy="50%" r="50%">
+          <stop offset="0%"   stop-color="#2e3c4f"/>
+          <stop offset="50%"  stop-color="#1a2030"/>
+          <stop offset="100%" stop-color="#080c14"/>
+        </radialGradient>
+        <radialGradient id="diffraction" cx="50%" cy="50%" r="50%">
+          <stop offset="55%"  stop-color="rgba(0,0,0,0)"/>
+          <stop offset="76%"  stop-color="rgba(150, 80, 220, 0.18)"/>
+          <stop offset="86%"  stop-color="rgba(80, 200, 220, 0.24)"/>
+          <stop offset="93%"  stop-color="rgba(220, 180, 80, 0.16)"/>
+          <stop offset="100%" stop-color="rgba(200, 80, 120, 0.10)"/>
+        </radialGradient>
+        <radialGradient id="topShine" cx="34%" cy="22%" r="40%">
+          <stop offset="0%"   stop-color="rgba(255,255,255,0.55)"/>
+          <stop offset="40%"  stop-color="rgba(200,220,240,0.16)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+        </radialGradient>
+        <radialGradient id="bottomShine" cx="68%" cy="76%" r="34%">
+          <stop offset="0%"   stop-color="rgba(180,210,250,0.22)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+        </radialGradient>
+        <pattern id="diePattern" width="50" height="50" patternUnits="userSpaceOnUse">
+          <rect width="50" height="50" fill="none"
+                stroke="rgba(140,170,210,0.18)" stroke-width="0.4"/>
+        </pattern>
+        <clipPath id="waferClip">
+          <path d="M 290.6,700.7 A 320,320 0 1 1 509.4,700.7 L 290.6,700.7 Z"/>
+        </clipPath>
+        <clipPath id="chipClip">
+          <rect x="375" y="375" width="50" height="50"/>
+        </clipPath>
+      </defs>
+
+      <!-- pan 到外部时仍然有黑底 -->
+      <rect x="-4000" y="-4000" width="9600" height="9600" fill="#000"/>
+
+      <!-- ============== 晶圆 ============== -->
+      <g clip-path="url(#waferClip)">
+        <rect width="800" height="800" fill="url(#waferBase)"/>
+        <rect width="800" height="800" fill="url(#diffraction)"/>
+        <rect x="80" y="80" width="640" height="640" fill="url(#diePattern)" opacity="0.85"/>
+
+        <g opacity="0.45">
+          <rect x="225" y="325" width="50" height="50" fill="rgba(80,160,120,0.20)"/>
+          <rect x="475" y="225" width="50" height="50" fill="rgba(80,160,120,0.16)"/>
+          <rect x="525" y="475" width="50" height="50" fill="rgba(180,80,80,0.18)"/>
+          <rect x="325" y="525" width="50" height="50" fill="rgba(80,160,120,0.20)"/>
+          <rect x="175" y="475" width="50" height="50" fill="rgba(180,150,80,0.16)"/>
+          <rect x="425" y="425" width="50" height="50" fill="rgba(80,160,120,0.10)"/>
+          <rect x="125" y="375" width="50" height="50" fill="rgba(180,80,80,0.12)"/>
+          <rect x="575" y="375" width="50" height="50" fill="rgba(80,160,120,0.10)"/>
+          <rect x="375" y="125" width="50" height="50" fill="rgba(180,150,80,0.10)"/>
+          <rect x="375" y="625" width="50" height="50" fill="rgba(180,80,80,0.10)"/>
+        </g>
+
+        <g opacity="0.22">
+          <line x1="80" y1="200" x2="720" y2="195" stroke="rgba(190,210,240,0.5)" stroke-width="0.3"/>
+          <line x1="80" y1="318" x2="720" y2="320" stroke="rgba(190,210,240,0.5)" stroke-width="0.3"/>
+          <line x1="80" y1="510" x2="720" y2="513" stroke="rgba(190,210,240,0.5)" stroke-width="0.3"/>
+          <line x1="80" y1="610" x2="720" y2="608" stroke="rgba(190,210,240,0.5)" stroke-width="0.3"/>
+        </g>
+
+        <rect width="800" height="800" fill="url(#topShine)"/>
+        <rect width="800" height="800" fill="url(#bottomShine)"/>
+      </g>
+
+      <path d="M 290.6,700.7 A 320,320 0 1 1 509.4,700.7 L 290.6,700.7 Z"
+            fill="none" stroke="rgba(190,210,240,0.42)" stroke-width="1.1"/>
+      <path d="M 290.6,700.7 A 320,320 0 1 1 509.4,700.7 L 290.6,700.7 Z"
+            fill="none" stroke="rgba(120,200,255,0.16)" stroke-width="3" filter="blur(2px)"/>
+
+      <text x="400" y="118" text-anchor="middle"
+            font-family="Consolas, monospace" font-size="6"
+            fill="rgba(180,200,230,0.4)" letter-spacing="1.6">
+        WAFER · LOT-A2024-0517 · 300mm · DEMO
+      </text>
+
+      <!-- ============== 1× 引导（呼吸光圈 + 文字 + 箭头）============== -->
+      <g id="focusHint">
+        <circle cx="400" cy="400" r="36" fill="none"
+                stroke="rgba(120,232,255,0.95)" stroke-width="0.7">
+          <animate attributeName="r" values="34;58;34" dur="2.2s" repeatCount="indefinite"/>
+          <animate attributeName="opacity" values="0.95;0;0.95" dur="2.2s" repeatCount="indefinite"/>
+        </circle>
+        <circle cx="400" cy="400" r="34" fill="none"
+                stroke="rgba(120,232,255,0.75)" stroke-width="0.5">
+          <animate attributeName="r" values="32;50;32" dur="2.2s" begin="-1.1s" repeatCount="indefinite"/>
+          <animate attributeName="opacity" values="0.75;0;0.75" dur="2.2s" begin="-1.1s" repeatCount="indefinite"/>
+        </circle>
+        <!-- 内圈静态描边 -->
+        <rect x="372" y="372" width="56" height="56" fill="none"
+              stroke="rgba(120,232,255,0.55)" stroke-width="0.4"
+              stroke-dasharray="2 2"/>
+
+        <!-- 引导文字 -->
+        <g font-family="'PingFang SC','Microsoft YaHei',sans-serif">
+          <text x="400" y="350" text-anchor="middle" font-size="11"
+                fill="rgba(120,232,255,1)" letter-spacing="3" font-weight="700">
+            放大这里 看彩蛋
+          </text>
+          <text x="400" y="362" text-anchor="middle" font-size="4.5"
+                fill="rgba(120,232,255,0.7)" letter-spacing="3"
+                font-family="Consolas, monospace">
+            SCROLL TO ZOOM IN HERE
+          </text>
+        </g>
+
+        <!-- 下方箭头（指向中心） -->
+        <g stroke="rgba(120,232,255,0.85)" fill="none"
+           stroke-width="0.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M 400,470 L 400,442">
+            <animate attributeName="opacity" values="1;0.3;1" dur="1.5s" repeatCount="indefinite"/>
+          </path>
+          <path d="M 396,447 L 400,441 L 404,447"/>
+        </g>
+      </g>
+
+      <!-- 中倍率：对焦框 -->
+      <g id="chipFocus" opacity="0">
+        <rect x="372" y="372" width="56" height="56" fill="none"
+              stroke="rgba(120,232,255,0.7)" stroke-width="0.4"/>
+        <rect x="368" y="368" width="64" height="64" fill="none"
+              stroke="rgba(120,232,255,0.25)" stroke-width="0.3"/>
+        <line x1="372" y1="365" x2="372" y2="370" stroke="rgba(120,232,255,0.85)" stroke-width="0.4"/>
+        <line x1="428" y1="365" x2="428" y2="370" stroke="rgba(120,232,255,0.85)" stroke-width="0.4"/>
+        <line x1="372" y1="430" x2="372" y2="435" stroke="rgba(120,232,255,0.85)" stroke-width="0.4"/>
+        <line x1="428" y1="430" x2="428" y2="435" stroke="rgba(120,232,255,0.85)" stroke-width="0.4"/>
+        <text x="400" y="364" text-anchor="middle"
+              font-family="Consolas, monospace" font-size="2.2"
+              fill="rgba(120,232,255,0.85)" letter-spacing="0.4">
+          DIE · X12 / Y08
+        </text>
+      </g>
+
+      <!-- ============== 中心芯片 ============== -->
+      <rect x="375" y="375" width="50" height="50"
+            fill="#0b121e" stroke="rgba(120,160,200,0.4)" stroke-width="0.2"/>
+
+      <g clip-path="url(#chipClip)">
+        <!-- 默认就有的微弱晶体管阵列横纹 -->
+        <g id="transistorBase"></g>
+
+        <!-- 中倍率：电路细节 -->
+        <g id="circuitDetail" opacity="0">
+          <rect x="389" y="389" width="22" height="22"
+                fill="rgba(40,60,90,0.55)"
+                stroke="rgba(120,180,220,0.55)" stroke-width="0.25"/>
+          <rect x="392" y="392" width="16" height="16"
+                fill="none" stroke="rgba(120,200,255,0.35)" stroke-width="0.18"/>
+
+          <g fill="rgba(180,210,240,0.78)" stroke="rgba(80,120,180,0.7)" stroke-width="0.18">
+            <rect x="377"   y="377"   width="4.6" height="4.6"/>
+            <rect x="418.4" y="377"   width="4.6" height="4.6"/>
+            <rect x="377"   y="418.4" width="4.6" height="4.6"/>
+            <rect x="418.4" y="418.4" width="4.6" height="4.6"/>
+          </g>
+
+          <g fill="rgba(180,210,240,0.55)">
+            <rect x="384.2" y="375.6" width="0.8" height="2.2"/>
+            <rect x="386.6" y="375.6" width="0.8" height="2.2"/>
+            <rect x="389.0" y="375.6" width="0.8" height="2.2"/>
+            <rect x="391.4" y="375.6" width="0.8" height="2.2"/>
+            <rect x="408.6" y="375.6" width="0.8" height="2.2"/>
+            <rect x="411.0" y="375.6" width="0.8" height="2.2"/>
+            <rect x="413.4" y="375.6" width="0.8" height="2.2"/>
+            <rect x="415.8" y="375.6" width="0.8" height="2.2"/>
+            <rect x="384.2" y="422.2" width="0.8" height="2.2"/>
+            <rect x="386.6" y="422.2" width="0.8" height="2.2"/>
+            <rect x="389.0" y="422.2" width="0.8" height="2.2"/>
+            <rect x="391.4" y="422.2" width="0.8" height="2.2"/>
+            <rect x="408.6" y="422.2" width="0.8" height="2.2"/>
+            <rect x="411.0" y="422.2" width="0.8" height="2.2"/>
+            <rect x="413.4" y="422.2" width="0.8" height="2.2"/>
+            <rect x="415.8" y="422.2" width="0.8" height="2.2"/>
+            <rect x="375.6" y="384.2" width="2.2" height="0.8"/>
+            <rect x="375.6" y="386.6" width="2.2" height="0.8"/>
+            <rect x="375.6" y="389.0" width="2.2" height="0.8"/>
+            <rect x="375.6" y="391.4" width="2.2" height="0.8"/>
+            <rect x="375.6" y="408.6" width="2.2" height="0.8"/>
+            <rect x="375.6" y="411.0" width="2.2" height="0.8"/>
+            <rect x="375.6" y="413.4" width="2.2" height="0.8"/>
+            <rect x="375.6" y="415.8" width="2.2" height="0.8"/>
+            <rect x="422.2" y="384.2" width="2.2" height="0.8"/>
+            <rect x="422.2" y="386.6" width="2.2" height="0.8"/>
+            <rect x="422.2" y="389.0" width="2.2" height="0.8"/>
+            <rect x="422.2" y="391.4" width="2.2" height="0.8"/>
+            <rect x="422.2" y="408.6" width="2.2" height="0.8"/>
+            <rect x="422.2" y="411.0" width="2.2" height="0.8"/>
+            <rect x="422.2" y="413.4" width="2.2" height="0.8"/>
+            <rect x="422.2" y="415.8" width="2.2" height="0.8"/>
+          </g>
+
+          <g fill="none" stroke="rgba(120,200,255,0.45)" stroke-width="0.22">
+            <path d="M 384,378 L 384,386 L 391,386 L 391,389"/>
+            <path d="M 388,378 L 388,392"/>
+            <path d="M 412,378 L 412,386 L 405,386"/>
+            <path d="M 416,378 L 416,389"/>
+            <path d="M 384,422 L 384,414 L 392,414"/>
+            <path d="M 391,422 L 391,415"/>
+            <path d="M 411,422 L 411,414 L 405,414"/>
+            <path d="M 416,422 L 416,411"/>
+            <path d="M 378,386 L 384,386"/>
+            <path d="M 378,392 L 389,392"/>
+            <path d="M 378,408 L 389,408"/>
+            <path d="M 378,414 L 384,414"/>
+            <path d="M 422,386 L 416,386 L 416,389"/>
+            <path d="M 422,392 L 411,392"/>
+            <path d="M 422,408 L 411,408"/>
+            <path d="M 422,414 L 416,414"/>
+          </g>
+
+          <path class="flow"   d="M 384,378 L 384,386 L 391,386 L 391,389"/>
+          <path class="flow b" d="M 416,378 L 416,389 L 411,389 L 411,392"/>
+          <path class="flow c" d="M 378,392 L 389,392 L 389,398"/>
+          <path class="flow d" d="M 422,408 L 411,408 L 411,414 L 405,414"/>
+          <path class="flow b" d="M 384,422 L 384,414 L 392,414"/>
+          <path class="flow"   d="M 378,408 L 389,408"/>
+        </g>
+
+        <!-- 高倍率：$ -->
+        <g id="dollarLayer" opacity="0">
+          <text x="400.4" y="409.4" text-anchor="middle"
+                font-family="Georgia, 'Times New Roman', serif"
+                font-size="38" font-weight="900"
+                fill="rgba(20,40,28,0.7)">$</text>
+          <text x="400" y="409" text-anchor="middle"
+                font-family="Georgia, 'Times New Roman', serif"
+                font-size="38" font-weight="900"
+                fill="#6dd47e">$</text>
+          <text x="399.4" y="408.6" text-anchor="middle"
+                font-family="Georgia, 'Times New Roman', serif"
+                font-size="38" font-weight="900"
+                fill="rgba(220,255,210,0.5)">$</text>
+        </g>
+      </g>
+    </svg>
+  </div>
+</div>
+
+<div class="vignette"></div>
+<div class="scope" id="scope"></div>
+<div class="scanlines" id="scanlines"></div>
+<div class="crosshair" id="crosshair">
+  <span class="h1"></span><span class="h2"></span>
+  <span class="v1"></span><span class="v2"></span>
+</div>
+
+<div class="hint">
+  <div class="title">WAFER · MICROSCOPE</div>
+  <div><kbd>滚轮</kbd> 缩放 · <kbd>拖动</kbd> 平移晶圆 · <kbd>双击</kbd> 复位</div>
+  <div class="target-tip">→ 屏幕中心的呼吸光圈就是要看的那颗 die，滚轮放大它</div>
+</div>
+
+<div class="hud">
+  <div class="zoom-display" id="zoomDisplay">1.0×</div>
+  <div class="zoom-label">MAGNIFICATION</div>
+  <input type="range" id="zoomSlider" min="0" max="1000" value="0">
+  <button class="reset-btn" id="resetBtn">RESET · 复位</button>
+</div>
+
+<script>
+(function () {
+  // ---- 1. 生成芯片表面晶体管阵列横纹 ----
+  (function () {
+    const g = document.getElementById('transistorBase');
+    const NS = 'http://www.w3.org/2000/svg';
+    for (let y = 376.4; y < 424; y += 1.05) {
+      const ln = document.createElementNS(NS, 'line');
+      ln.setAttribute('x1', 376);
+      ln.setAttribute('y1', y.toFixed(2));
+      ln.setAttribute('x2', 424);
+      ln.setAttribute('y2', (y + (Math.random() - 0.5) * 0.25).toFixed(2));
+      ln.setAttribute('stroke',
+        'rgba(150,185,225,' + (0.22 + Math.random() * 0.22).toFixed(2) + ')');
+      ln.setAttribute('stroke-width', '0.16');
+      g.appendChild(ln);
+    }
+    for (const x of [388, 400, 412]) {
+      const ln = document.createElementNS(NS, 'line');
+      ln.setAttribute('x1', x); ln.setAttribute('y1', 376);
+      ln.setAttribute('x2', x); ln.setAttribute('y2', 424);
+      ln.setAttribute('stroke', 'rgba(60,90,130,0.55)');
+      ln.setAttribute('stroke-width', '0.18');
+      g.appendChild(ln);
+    }
+  })();
+
+  // ---- 2. 缩放：基于 SVG viewBox（矢量保真，不糊）----
+  const stage    = document.getElementById('stage');
+  const svg      = document.getElementById('waferSvg');
+  const slider   = document.getElementById('zoomSlider');
+  const display  = document.getElementById('zoomDisplay');
+  const resetBtn = document.getElementById('resetBtn');
+
+  const focusHint     = document.getElementById('focusHint');
+  const chipFocus     = document.getElementById('chipFocus');
+  const circuitDetail = document.getElementById('circuitDetail');
+  const dollarLayer   = document.getElementById('dollarLayer');
+  const scope         = document.getElementById('scope');
+  const scanlines     = document.getElementById('scanlines');
+  const crosshair     = document.getElementById('crosshair');
+
+  const BASE = 800;
+  const MIN = 1, MAX = 400;
+
+  let view = { x: 0, y: 0, w: BASE, h: BASE };
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const ramp  = (v, a, b) => clamp((v - a) / (b - a), 0, 1);
+
+  const getScale = () => BASE / view.w;
+
+  function applyView() {
+    svg.setAttribute('viewBox',
+      view.x.toFixed(3) + ' ' + view.y.toFixed(3) + ' ' +
+      view.w.toFixed(3) + ' ' + view.h.toFixed(3));
+    updateUI();
+    updateLayers();
+  }
+
+  function updateUI() {
+    const s = getScale();
+    display.textContent = (s < 10 ? s.toFixed(1) : Math.round(s)) + '×';
+    const t = Math.log(s / MIN) / Math.log(MAX / MIN);
+    slider.value = Math.round(t * 1000);
+  }
+
+  function updateLayers() {
+    const s = getScale();
+
+    // 1× 引导：1× 满显，4× 完全消失
+    let h;
+    if (s < 1.05) h = 1;
+    else if (s < 4) h = 1 - (s - 1.05) / 2.95;
+    else h = 0;
+    focusHint.style.opacity = h;
+
+    // 对焦框：3× 起，10× 满，25× 后衰减，60× 消失
+    let f;
+    if (s < 3) f = 0;
+    else if (s < 10) f = (s - 3) / 7;
+    else if (s < 25) f = 1;
+    else if (s < 60) f = 1 - (s - 25) / 35;
+    else f = 0;
+    chipFocus.style.opacity = f;
+
+    // 电路细节：4× 起，10× 满，60× 后衰减，120× 消失
+    let c;
+    if (s < 4) c = 0;
+    else if (s < 10) c = (s - 4) / 6;
+    else if (s < 60) c = 1;
+    else if (s < 120) c = 1 - (s - 60) / 60;
+    else c = 0;
+    circuitDetail.style.opacity = c;
+
+    // $: 6× 起，16× 满（die 接近占满视野），保持
+    dollarLayer.style.opacity = ramp(s, 6, 16);
+
+    // 显微镜暗环：3× 起，15× 满
+    scope.style.opacity = ramp(s, 3, 15) * 0.8;
+
+    // 扫描线：12× 起
+    scanlines.style.opacity = ramp(s, 12, 40) * 0.6;
+
+    // 中央十字标
+    crosshair.style.opacity = ramp(s, 5, 15) * 0.9;
+  }
+
+  function zoomToCenter(newScale) {
+    newScale = clamp(newScale, MIN, MAX);
+    const newW = BASE / newScale;
+    const newH = BASE / newScale;
+    const cx = view.x + view.w / 2;
+    const cy = view.y + view.h / 2;
+    view = { x: cx - newW / 2, y: cy - newH / 2, w: newW, h: newH };
+    applyView();
+  }
+
+  function reset() {
+    view = { x: 0, y: 0, w: BASE, h: BASE };
+    applyView();
+  }
+
+  // 滚轮：以视野中心为锚（变焦旋钮）
+  stage.addEventListener('wheel', function (e) {
+    if (e.target.closest('.hud')) return;
+    e.preventDefault();
+    const f = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    zoomToCenter(getScale() * f);
+  }, { passive: false });
+
+  // 滑块
+  slider.addEventListener('input', function (e) {
+    const t = parseFloat(e.target.value) / 1000;
+    zoomToCenter(MIN * Math.pow(MAX / MIN, t));
+  });
+
+  // 复位
+  resetBtn.addEventListener('click', reset);
+  stage.addEventListener('dblclick', function (e) {
+    if (e.target.closest('.hud')) return;
+    reset();
+  });
+
+  // 拖动 pan（XY 平台）
+  let dragging = false, ds = null;
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.target.closest('.hud')) return;
+    dragging = true;
+    ds = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    stage.classList.add('dragging');
+    try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  stage.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    const r = svg.getBoundingClientRect();
+    const dxs = e.clientX - ds.x;
+    const dys = e.clientY - ds.y;
+    view.x = ds.vx - dxs / r.width  * view.w;
+    view.y = ds.vy - dys / r.height * view.h;
+    applyView();
+  });
+  function endDrag(e) {
+    if (!dragging) return;
+    dragging = false;
+    stage.classList.remove('dragging');
+    try { stage.releasePointerCapture(e.pointerId); } catch (_) {}
+  }
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('pointerleave', endDrag);
+
+  // 键盘
+  window.addEventListener('keydown', function (e) {
+    if (e.key === '+' || e.key === '=') zoomToCenter(getScale() * 1.25);
+    else if (e.key === '-' || e.key === '_') zoomToCenter(getScale() / 1.25);
+    else if (e.key === '0') reset();
+  });
+
+  // URL hash 自测：#zoom=N
+  function applyHash() {
+    const m = (window.location.hash || '').match(/zoom=([\d.]+)/);
+    if (m) zoomToCenter(parseFloat(m[1]));
+  }
+  applyHash();
+  window.addEventListener('hashchange', applyHash);
+
+  applyView();
+})();
+</script>
+</body>
+</html>
